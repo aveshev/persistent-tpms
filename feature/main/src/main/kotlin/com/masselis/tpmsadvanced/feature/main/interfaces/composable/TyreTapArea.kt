@@ -1,6 +1,10 @@
 package com.masselis.tpmsadvanced.feature.main.interfaces.composable
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -295,17 +299,32 @@ private fun ManageSensorDialog(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var isShowingModel by rememberSaveable { mutableStateOf(false) }
+    if (isShowingModel) SensorModelInfoDialog(sensor.brand, variant, { isShowingModel = false })
     OptionsDialog(
         onDismissRequest = onDismissRequest,
         title = {
             Column {
                 Text(buildString { appendLoc(location, withType = false, capitalized = true) })
-                Text(
-                    stringResource(CommonR.string.type, sensor.brand.label(variant)),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag(TyreTapAreaTags.brand),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(CommonR.string.type, sensor.brand.label(variant)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag(TyreTapAreaTags.brand),
+                    )
+                    IconButton(
+                        onClick = { isShowingModel = true },
+                        modifier = Modifier.testTag(TyreTapAreaTags.modelInfo),
+                    ) {
+                        Icon(
+                            ImageVector.vectorResource(R.drawable.info_24px),
+                            stringResource(CommonR.string.about_this_sensor_model),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
                 Text(
                     "ID: ${sensor.id.asSensorId(sensor.brand)}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -391,6 +410,7 @@ internal object TyreTapAreaTags {
     fun root(location: Location) = "TyreTapAreaTags_root_$location"
     const val manageDialog = "TyreTapAreaTags_manageDialog"
     const val brand = "TyreTapAreaTags_brand"
+    const val modelInfo = "TyreTapAreaTags_modelInfo"
     const val move = "TyreTapAreaTags_move"
     const val moveToVehicle = "TyreTapAreaTags_moveToVehicle"
     const val calibrate = "TyreTapAreaTags_calibrate"
