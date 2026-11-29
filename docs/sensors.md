@@ -5,7 +5,7 @@ permalink: /sensors/
 
 # Sensor models
 
-_Last updated: 28 November 2026 · [Русский](../ru/sensors/)_
+_Last updated: 29 November 2026 · [Русский](../ru/sensors/)_
 
 Sensors from different manufacturers differ in how often they send an update, in the steps they
 read the pressure in, and in whether they can tell that the wheel is rolling. What follows was
@@ -46,6 +46,13 @@ measured on real sensors with Persistent TPMS. Something different on yours? Tel
 - **Updates:** every 5 minutes, whether the vehicle moves or not, and at once when the pressure
   changes by about 1.5 psi.
 - **Pressure steps:** 0.1 psi.
+- **Wheel rotation:** not detected.
+
+## SY-4300
+
+- **Updates:** about every 3 minutes, whether the vehicle moves or not: each sensor keeps its own
+  steady interval, between 2.9 and 3 minutes. Also a few updates at once when inflated.
+- **Pressure steps:** 0.1 psi. A steady tyre follows its temperature one step at a time.
 - **Wheel rotation:** not detected.
 
 [Back to Persistent TPMS](../)
