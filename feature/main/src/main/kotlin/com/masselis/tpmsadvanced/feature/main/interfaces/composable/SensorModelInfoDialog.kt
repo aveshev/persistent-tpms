@@ -137,12 +137,12 @@ internal object SensorModelInfoDialogTags {
 
 @Preview
 @Composable
-private fun SensorModelInfoDialogPreview() {
+internal fun SensorModelInfoDialogPreview() {
     SensorModelInfoDialog(SY_4300, null, {})
 }
 
 @Preview
 @Composable
-private fun SensorModelInfoDialogUnknownPreview() {
+internal fun SensorModelInfoDialogUnknownPreview() {
     SensorModelInfoDialog(SYSGRATION, null, {})
 }
