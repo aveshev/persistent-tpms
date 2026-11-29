@@ -36,6 +36,48 @@ public enum SensorBrand: Int, CaseIterable, Sendable {
         case nil: name
         }
     }
+
+    /// What's known of this brand's sensors, of the kind [variant] when it makes several, as measured
+    /// with the app: the same as the sensor models page (docs/sensors.md), change both together. nil
+    /// for the models not measured yet, and for a Wicarlink sensor of an unknown kind. Like the
+    /// Android app's SensorModelInfoDialog.
+    public func modelDescription(variant: SensorVariant?) -> SensorModelDescription? {
+        switch (self, variant) {
+        case (.wicarlink, .v1): SensorModelDescription(
+            updates: "Every 5.5 minutes, whether the vehicle moves or not, and at once whenever the pressure changes significantly.",
+            steps: "0.1 bar (about 1.5 psi). A tyre between two steps can read one step lower when cold, and the next one up once warm.",
+            rotation: "Not detected."
+        )
+        case (.wicarlink, .v2): SensorModelDescription(
+            updates: "Every 10 minutes while the vehicle stands still. As soon as the wheel starts turning it sends an update at once, then about every 2 minutes: for at least 8 minutes, and for as long as the ride goes on. Back to every 10 minutes a while after it stops. Also at once when inflated, when taken off the valve, and when the pressure falls by about 2.7 psi (0.19 bar).",
+            steps: "About 0.45 psi (3.1 kPa). A steady tyre can go back and forth by one step as its temperature changes.",
+            rotation: "Detected when the wheel starts turning."
+        )
+        case (.pecham, _): SensorModelDescription(
+            updates: "Every minute while the wheel rotates. While stationary, only when the pressure is below about 22 psi. In either case, whenever the pressure changes significantly.",
+            steps: "About 0.45 psi (3.1 kPa), shown rounded to 0.1 psi: a steady tyre can go back and forth by one step.",
+            rotation: "Detected."
+        )
+        case (.tcTpms, _): SensorModelDescription(
+            updates: "Every 5 minutes, whether the vehicle moves or not, and at once when the pressure changes by about 1.5 psi.",
+            steps: "0.1 psi.",
+            rotation: "Not detected."
+        )
+        case (.sy4300, _): SensorModelDescription(
+            updates: "About every 3 minutes, whether the vehicle moves or not: each sensor keeps its own steady interval, between 2.9 and 3 minutes. During a fast leak, at every 0.1 psi drop instead.",
+            steps: "0.1 psi. A steady tyre follows its temperature one step at a time.",
+            rotation: "Not detected."
+        )
+        case (.wicarlink, nil), (.bekubeeKy, _), (.bekubeeTpms, _), (.sysgration, _), (.yc0001, _): nil
+        }
+    }
+}
+
+/// How a sensor model updates, see SensorBrand.modelDescription
+public struct SensorModelDescription: Sendable {
+    public let updates: String
+    public let steps: String
+    public let rotation: String
 }
 
 /// Which of a brand's kinds of sensors sent a packet, for the brands which make several that behave

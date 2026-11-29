@@ -309,6 +309,7 @@ struct ManageSensorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
     @State private var isPickingVehicle = false
+    @State private var isShowingModel = false
 
     private var otherVehicles: [Vehicle] { monitor.vehicles.filter { $0.id != vehicle.id } }
 
@@ -340,7 +341,12 @@ struct ManageSensorSheet: View {
                     }
                 } header: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Type: \(sensor.brand.name(variant: monitor.tyres[Monitor.TyreKey(vehicleId: vehicle.id, location: location)]?.latest?.variant))")
+                        let variant = monitor.tyres[Monitor.TyreKey(vehicleId: vehicle.id, location: location)]?.latest?.variant
+                        HStack(spacing: 6) {
+                            Text("Type: \(sensor.brand.name(variant: variant))")
+                            Button { isShowingModel = true } label: { Image(systemName: "info.circle") }
+                                .accessibilityLabel("About this sensor model")
+                        }
                         // A sensor without an ID has nothing to show, see isIdentifiedByAddress
                         Text(sensor.brand.isIdentifiedByAddress ? "No ID, told apart by this iPhone" : "ID: \(sensor.id.asSensorId(sensor.brand))")
                     }
@@ -350,6 +356,9 @@ struct ManageSensorSheet: View {
             .navigationTitle(location.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .navigationDestination(isPresented: $isShowingModel) {
+                SensorModelView(brand: sensor.brand, variant: monitor.tyres[Monitor.TyreKey(vehicleId: vehicle.id, location: location)]?.latest?.variant)
+            }
             .navigationDestination(isPresented: $isPickingVehicle) {
                 List {
                     Section {
@@ -386,5 +395,33 @@ struct ManageSensorSheet: View {
         case 1: "1 sensor"
         case let count: "\(count) sensors"
         }
+    }
+}
+
+/// What's known of the [brand]'s sensors, of the kind [variant] when it makes several, with a link to
+/// the page listing them all, like the Android app's SensorModelInfoDialog
+struct SensorModelView: View {
+    let brand: SensorBrand
+    let variant: SensorVariant?
+
+    var body: some View {
+        Form {
+            if let description = brand.modelDescription(variant: variant) {
+                Section("Updates") { Text(description.updates) }
+                Section("Pressure steps") { Text(description.steps) }
+                Section("Wheel rotation") { Text(description.rotation) }
+            } else {
+                Section {
+                    Text(brand == .wicarlink
+                        ? "Wicarlink makes two kinds of sensors, which behave differently. This one is named v1 or v2 once it has sent an update."
+                        : "Nothing has been measured on this model yet.")
+                }
+            }
+            Section {
+                Link("Other supported sensors", destination: URL(string: "https://aveshev.com/persistent-tpms/sensors/")!)
+            }
+        }
+        .navigationTitle(brand.name(variant: variant))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

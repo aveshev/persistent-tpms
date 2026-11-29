@@ -64,6 +64,16 @@ internal class AssigningTest {
     }
 
     @Test
+    fun sensorModelInfoDialog() {
+        snapshot { SensorModelInfoDialogPreview() }
+    }
+
+    @Test
+    fun sensorModelInfoDialogUnknown() {
+        snapshot { SensorModelInfoDialogUnknownPreview() }
+    }
+
+    @Test
     fun moveToVehicleDialog() {
         snapshot { MoveToVehicleDialogPreview() }
     }
