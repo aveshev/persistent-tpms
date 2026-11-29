@@ -51,7 +51,7 @@ measured on real sensors with Persistent TPMS. Something different on yours? Tel
 ## SY-4300
 
 - **Updates:** about every 3 minutes, whether the vehicle moves or not: each sensor keeps its own
-  steady interval, between 2.9 and 3 minutes. Also a few updates at once when inflated.
+  steady interval, between 2.9 and 3 minutes. During a fast leak, at every 0.1 psi drop instead.
 - **Pressure steps:** 0.1 psi. A steady tyre follows its temperature one step at a time.
 - **Wheel rotation:** not detected.
 
