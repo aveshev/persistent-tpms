@@ -18,6 +18,10 @@ internal class TyreDisplaySettingsViewModel(
     val dimDisplayDivisor = appPreferences.dimDisplayDivisor
     val pocketGuard = appPreferences.pocketGuard
     val readoutTextScale = appPreferences.readoutTextScale
+    // The debug lines a readout shows, only while the debug options' switch is on
+    val debugOptionsInUse = appPreferences.debugOptionsInUse
+    val showSensorId = appPreferences.showSensorId
+    val showSensorFlags = appPreferences.showSensorFlags
     val pressureUnit = unitPreferences.pressure
     val temperatureUnit = unitPreferences.temperature
 }
