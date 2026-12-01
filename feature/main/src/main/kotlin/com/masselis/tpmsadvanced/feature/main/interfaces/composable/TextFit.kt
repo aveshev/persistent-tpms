@@ -37,11 +37,14 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
+import co.touchlab.kermit.Logger
 import com.masselis.tpmsadvanced.data.vehicle.model.Vehicle.Kind.Location
 import kotlin.math.absoluteValue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+
+private val logger = Logger.withTag("TextFit")
 
 /** Text is never shrunk below this share of the size it's given, see [FitsText]'s textScale */
 private const val MIN_TEXT_SCALE = .5f
@@ -89,6 +92,11 @@ private const val OVERLAP_TOLERANCE_PX = 1f
  * Once shown, the text only shrinks, it isn't grown back until one of [restartOn], [textScale] or
  * the density changes, so it never goes back and forth between two sizes. Whatever's added to a readout then,
  * like an alert's line, can shrink it more.
+ *
+ * When [dropsImage], [content] is first tried with its image at [textScale]: the image takes the
+ * room the text leaves it, so it's at its smallest there. Overflowing even so, the image goes, see
+ * [isFittedWithoutImage], and only the text without it is shrunk. Decided once, before it's first
+ * shown: what shrinks it later doesn't take the image away.
  */
 @Composable
 internal fun FitsText(
@@ -97,6 +105,7 @@ internal fun FitsText(
     textScale: Float = 1f,
     /** Draws a line between a readout and the one under it when they're close, see [TextFit.separators] */
     separates: Boolean = false,
+    dropsImage: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -104,14 +113,14 @@ internal fun FitsText(
     val textStyle = LocalTextStyle.current
     val separatorColor = MaterialTheme.colorScheme.outlineVariant
     val windowSize = LocalWindowInfo.current.containerSize
-    val fit = remember(density, textScale, *restartOn) { TextFit(textScale) }
+    val fit = remember(density, textScale, dropsImage, *restartOn) { TextFit(textScale, dropsImage) }
     LaunchedEffect(fit, windowSize) {
         val window = Rect(Offset.Zero, windowSize.toSize())
         snapshotFlow { fit.box }.first { it != null }
         withTimeoutOrNull(MAX_HOLD) { snapshotFlow { fit.holds.isEmpty() }.first { it } }
         // What's no longer held is laid out again in the frame after, maybe not yet
         repeat(2) { withFrameNanos { } }
-        fit.search(window)
+        fit.searchFirst(window)
         snapshotFlow { fit.reports }
             .collect { if (fit.isOverflowing(window)) fit.search(window) }
     }
@@ -152,15 +161,18 @@ internal fun FitsText(
                     }
                 }
         ) {
-            val composing = fit.scale
+            val composing = fit.scale to fit.isWithoutImage
             SideEffect { fit.composed = composing }
             content()
         }
     }
 }
 
-/** What [FitsText] finds out from the layout, and what it settles on, from its [initial] scale */
-private class TextFit(initial: Float) {
+/**
+ * What [FitsText] finds out from the layout, and what it settles on, from its [initial] scale,
+ * without the image if [dropsImage] and it doesn't fit with it
+ */
+private class TextFit(private val initial: Float, private val dropsImage: Boolean) {
     /** The text's, see [FittedText] */
     var scale by mutableFloatStateOf(initial)
         private set
@@ -168,11 +180,15 @@ private class TextFit(initial: Float) {
     /** Below which [scale] never goes, see [MIN_TEXT_SCALE] */
     private val floor = initial * MIN_TEXT_SCALE
 
-    /** The [scale] [FitsText]'s content was last composed with */
-    var composed by mutableStateOf<Float?>(null)
+    /** Whether the content's laid out without its image, see [FitsText]'s dropsImage */
+    var isWithoutImage by mutableStateOf(false)
+        private set
 
-    /** The [scale] [FitsText]'s content was last composed, then placed, with */
-    var laidOut by mutableStateOf<Float?>(null)
+    /** The [scale] and [isWithoutImage] [FitsText]'s content was last composed with */
+    var composed by mutableStateOf<Pair<Float, Boolean>?>(null)
+
+    /** The [scale] and [isWithoutImage] [FitsText]'s content was last composed, then placed, with */
+    var laidOut by mutableStateOf<Pair<Float, Boolean>?>(null)
 
     /** [FitsText]'s box */
     var box by mutableStateOf<LayoutCoordinates?>(null)
@@ -189,7 +205,7 @@ private class TextFit(initial: Float) {
     /** What's loading, see [HoldTextFit] */
     val holds = mutableStateListOf<Any>()
 
-    /** Once the first [search] is done: until then, what's tried isn't drawn */
+    /** Once [searchFirst] is done: until then, what's tried isn't drawn */
     var isShown by mutableStateOf(false)
         private set
 
@@ -237,13 +253,14 @@ private class TextFit(initial: Float) {
      * A line between each readout and the next one under it, across both, when they share some
      * width and are less than [maxGap] apart: close enough to be read as one, otherwise. Midway
      * between what's seen of them, the upper one's last baseline and the top of the lower one's
-     * capitals, [capHeight] above its first baseline: their lines' leading differs.
+     * capitals, [capHeight] above its first baseline: their lines' leading differs. Not the spare's:
+     * centered under the vehicle, it isn't lined up with another to be read as one.
      */
     fun separators(maxGap: Float, capHeight: Float): List<Pair<Offset, Offset>> {
         val box = box?.takeIf { it.isAttached } ?: return emptyList()
         val origin = box.positionInWindow()
         val readouts = parts
-            .filterKeys { (_, part) -> part == TextFitPart.READOUT }
+            .filterKeys { (location, part) -> part == TextFitPart.READOUT && location != Location.Spare }
             .values
             .filter { it.isAttached }
             .map { coordinates ->
@@ -311,11 +328,22 @@ private class TextFit(initial: Float) {
         }
         scale = fits
         awaitLayout()
+    }
+
+    /**
+     * Without the image if [dropsImage] and it overflows at the [initial] scale with it, then the
+     * first [search], then shown
+     */
+    suspend fun searchFirst(window: Rect) {
+        awaitLayout()
+        isWithoutImage = dropsImage && isOverflowing(window)
+        search(window)
+        logger.d { "Fitted from $initial to $scale ${if (isWithoutImage) "without" else "with"} the image" }
         isShown = true
     }
 
-    /** Until what's in [FitsText] is composed, then placed, with the [scale] just set */
-    private suspend fun awaitLayout() = snapshotFlow { laidOut }.first { it == scale }
+    /** Until what's in [FitsText] is composed, then placed, with the [scale] and [isWithoutImage] just set */
+    private suspend fun awaitLayout() = snapshotFlow { laidOut }.first { it == scale to isWithoutImage }
 }
 
 /** A layout [TextFit.search] tried: the text's scale it was tried with, [value], and its [gaps] */
@@ -398,6 +426,10 @@ internal fun HoldTextFit(isHolding: Boolean) {
 @Composable
 internal fun FittedText(content: @Composable () -> Unit) =
     CompositionLocalProvider(LocalDensity provides rememberFittedTextDensity(), content = content)
+
+/** Whether the [FitsText] around it, if any, lays its content out without the image, see its dropsImage */
+@Composable
+internal fun isFittedWithoutImage(): Boolean = LocalTextFit.current?.isWithoutImage ?: false
 
 /** The density text is measured with, shrunk by the [FitsText] around it, if any, see [FittedText] */
 @Composable

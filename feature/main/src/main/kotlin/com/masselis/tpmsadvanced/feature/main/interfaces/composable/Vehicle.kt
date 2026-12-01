@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -48,7 +49,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.constraintlayout.compose.ConstrainScope
 import androidx.constraintlayout.compose.ConstrainedLayoutReference
@@ -208,6 +211,48 @@ private const val MONOWHEEL_IMAGE_RATIO = 625f / 720f
 private val Kind.tallness: Float
     get() = (IMAGE_RATIO / imageRatio).coerceAtMost(1f)
 
+/*
+ * Without the image, see [FitsText]'s dropsImage, the tyres are thin strips as tall as a
+ * readout's basic lines, [STRIP_RATIO] as wide, at the image's heights in a box as tall as the
+ * screen allows, which spreads the front and rear readouts apart. It's only as wide as the strips
+ * and [STRIP_TRACK] between the left and right ones, the readouts sit against them.
+ */
+private const val STRIP_RATIO = .2f
+
+/**
+ * Without the image, between the centers of a vehicle's left and right strips, as a share of their
+ * height: a strip's width between them
+ */
+private const val STRIP_TRACK = STRIP_RATIO * 2
+
+/** Without the image, between a strip and its readout: wider than [READOUT_GAP], a strip is thin */
+private val STRIP_READOUT_GAP = 12.dp
+
+/**
+ * Without the image, room under the spare's strip for this many of a readout's basic lines: the
+ * box takes the height that's left, extra lines turned on in the settings would go past the bottom
+ */
+private const val SPARE_STRIP_LINES = 2
+
+/** Without the image, the box's middle, as a share of its height, where its tyres gather */
+private const val MIDDLE = .5f
+
+/** Where the front and rear tyres are, as fractions of the image height, of a vehicle with both */
+@Suppress("MagicNumber")
+private val CAR_AXLES = .217f to .783f
+
+@Suppress("MagicNumber")
+private val SPARE_CAR_AXLES = spareCarY(.241f) to spareCarY(.761f)
+
+@Suppress("MagicNumber")
+private val MOTORCYCLE_AXLES = .0865f to .805f
+
+@Suppress("MagicNumber")
+private val TADPOLE_AXLES = .1005f to .845f
+
+@Suppress("MagicNumber")
+private val DELTA_AXLES = .0865f to .835f
+
 /** Distance between the centers of a vehicle's outermost tyres, as a fraction of the image width */
 private const val CAR_TRACK = .74f
 private const val CAR_WITH_SPARE_TRACK = .748f
@@ -334,7 +379,15 @@ public fun Vehicle(
 ) {
     KeepScreenOn()
     // The readouts' text size setting, which the text is fitted from
-    val textScale by viewModel { TyreDisplaySettingsViewModel() }.readoutTextScale.collectAsState()
+    val settings = viewModel { TyreDisplaySettingsViewModel() }
+    val textScale by settings.readoutTextScale.collectAsState()
+    // The sizes of the debug lines readouts show, see TyreStat, its ID's and its flags'
+    val debugLines = listOfNotNull(
+        DEBUG_ID_LINE.takeIf { settings.showSensorId.collectAsState().value },
+        DEBUG_FLAGS_LINE.takeIf { settings.showSensorFlags.collectAsState().value },
+    ).takeIf { settings.debugOptionsInUse.collectAsState().value }.orEmpty()
+    // Between the rows of tyres without the image: the silence button, clear of their readouts
+    val silenceButtonRoom = with(LocalDensity.current) { SILENCE_BUTTON_HEIGHT.toDp() } + CLEARANCE * 2
     BoxWithConstraints(modifier) {
         FitsText(
             maxWidth, maxHeight, corners, taps.isManaging,
@@ -342,10 +395,16 @@ public fun Vehicle(
             textScale = textScale,
             // Managing them, each is in its outline
             separates = taps.isManaging.not(),
+            // Where the text set doesn't fit beside the image, the image gives up its room. Not
+            // beside the top bar: there, height is what's short, which strips save no more of.
+            dropsImage = corners == null,
         ) {
+            val isWithoutImage = isFittedWithoutImage()
             // From the readouts' fitted text: the image takes the room their text leaves it, the
             // larger the less text, see FitsText, which doesn't show it until that text is fitted
-            val sizing = rememberVehicleSizing(component, taps.isManaging, rememberFittedTextDensity())
+            val fittedDensity = rememberFittedTextDensity()
+            val sizing = rememberVehicleSizing(component, taps.isManaging, fittedDensity, isWithoutImage)
+            val tallestReadoutHeight = rememberBasicReadoutHeight(fittedDensity, MOST_DETAIL_LINES, debugLines)
             val readoutSlotWidth = sizing.readoutSlotWidth
             val basicReadoutHeight = sizing.basicReadoutHeight
             val readoutWidth = sizing.readoutWidth
@@ -354,7 +413,7 @@ public fun Vehicle(
             val imageHeight = sizing.imageHeight(maxWidth, maxHeight, corners)
             // How far the spare's readout goes past the image's bottom
             val spareOverflow = spareRoom
-                ?.minus(maxHeight * imageHeight * (1 - SPARE_BOTTOM))
+                ?.minus(maxHeight * imageHeight * (1 - sizing.spareBottom))
                 ?.coerceAtLeast(0.dp)
                 ?: 0.dp
             // Centers the image and its readouts together when readouts are only on one side
@@ -370,7 +429,7 @@ public fun Vehicle(
                     // Up by half of what the spare's readout adds, it's centered with the image
                     y = -spareOverflow / 2,
                 )
-            VehicleLayout(component.vehicle.kind, imageHeight, snackbarHostState, center, taps, readoutSlotWidth, basicReadoutHeight).run {
+            VehicleLayout(component.vehicle.kind, imageHeight, snackbarHostState, center, taps, readoutSlotWidth, basicReadoutHeight, isWithoutImage, maxHeight * imageHeight, tallestReadoutHeight, silenceButtonRoom).run {
                 when (kind) {
                     Kind.CAR -> Car(fill)
                     Kind.SINGLE_AXLE_TRAILER -> SingleAxleTrailer(fill)
@@ -394,11 +453,13 @@ internal class VehicleSizing(
     val basicReadoutHeight: Dp,
     /** Outlines only show around locations to tap, see TyreTapArea */
     private val isOutlined: Boolean,
+    /** Its tyres as strips, without the image, see [STRIP_RATIO] */
+    private val isWithoutImage: Boolean = false,
 ) {
     private val outset = OUTLINE_OUTSET.takeIf { isOutlined } ?: 0.dp
 
     /** The outline reaches past the readout, it must stay off the screen's edge too */
-    val readoutWidth: Dp = readoutSlotWidth + READOUT_GAP + outset
+    val readoutWidth: Dp = readoutSlotWidth + (STRIP_READOUT_GAP.takeIf { isWithoutImage } ?: READOUT_GAP) + outset
 
     /** The spare's readout is under the image or beside the rear right one, not next to its tyre */
     val readoutSides: Set<SensorLocation.Side> = kind.locations.minus(Location.Spare).map { it.readoutSide }.toSet()
@@ -411,8 +472,18 @@ internal class VehicleSizing(
      * there's room for them while the screen is taller than wide, where the width decides of the
      * image's height.
      */
-    fun spareRoom(corners: Pair<Dp, Dp>?): Dp? = (SPARE_READOUT_GAP + basicReadoutHeight + OUTLINE_OUTSET)
+    fun spareRoom(corners: Pair<Dp, Dp>?): Dp? = (
+        SPARE_READOUT_GAP + OUTLINE_OUTSET + (
+            basicReadoutHeight.takeIf { isWithoutImage.not() }
+                // From the rear strips' middle, see spareBottom: the rest of them, then the
+                // spare's strip under them, see CarWithSpare
+                ?: (basicReadoutHeight * SPARE_STRIP_LINES + basicReadoutHeight / 2 + READOUT_GAP + basicReadoutHeight * STRIP_RATIO)
+            )
+        )
         .takeIf { hasSpare && corners == null }
+
+    /** Where the spare's drawing ends, as a share of the image's height, or the rear strips' middle without it */
+    val spareBottom: Float = SPARE_CAR_AXLES.second.takeIf { isWithoutImage } ?: SPARE_BOTTOM
 
     /** Past the rear right readout, the spare's readout beside it, always framed, see TyreTapArea's title */
     private val spareBesideWidth: Dp = (SPARE_BESIDE_GAP + readoutSlotWidth + OUTLINE_OUTSET)
@@ -421,7 +492,8 @@ internal class VehicleSizing(
 
     /**
      * The image's height, as a share of [maxHeight], in a box this size. Down to [atLeast] when
-     * the width is short, which lets the readouts go past the box's sides.
+     * the width is short, which lets the readouts go past the box's sides. Without the image, the
+     * box its strips are in takes all the height, see [STRIP_RATIO].
      */
     fun imageHeight(
         maxWidth: Dp,
@@ -456,12 +528,19 @@ internal class VehicleSizing(
             // (imageHeight * maxHeight)² * imageRatio <= MAX_IMAGE_AREA * between * maxHeight
             .coerceAtMost(sqrt(maxArea * between.value.coerceAtLeast(0f) / (kind.imageRatio * maxHeight.value)))
             .coerceAtLeast(atLeast * kind.tallness)
+            .let { withImage -> withImage.takeIf { isWithoutImage.not() } ?: Float.MAX_VALUE }
             // Down to the spare's readout rather than to the image's bottom, see Vehicle's offset
             .coerceAtMost(
                 spareRoom(corners)
-                    ?.let { (maxHeight - VERTICAL_MARGIN * 2 - it) / (maxHeight * SPARE_BOTTOM) }
+                    ?.let { (maxHeight - VERTICAL_MARGIN * 2 - it) / (maxHeight * spareBottom) }
                     ?: ((maxHeight - VERTICAL_MARGIN * 2) / maxHeight)
             )
+            // Without the image, never collapsed by a spare's readout taller than what's left:
+            // overflowing, the text's fitted smaller
+            .let { height ->
+                height.takeIf { isWithoutImage.not() }
+                    ?: height.coerceAtLeast((basicReadoutHeight + OUTLINE_OUTSET * 2) * 2 / maxHeight)
+            }
     }
 }
 
@@ -474,6 +553,8 @@ internal fun rememberVehicleSizing(
     component: VehicleComponent,
     isManaging: Boolean,
     density: Density = LocalDensity.current,
+    /** See [VehicleSizing]'s */
+    isWithoutImage: Boolean = false,
 ): VehicleSizing {
     val settings = component.viewModel(component.key()) { it.VehicleSettingsViewModel() }
     val pressureUnit by settings.pressureUnit.collectAsState()
@@ -482,8 +563,8 @@ internal fun rememberVehicleSizing(
     val readoutSlotWidth = rememberWidestReadoutWidth(pressureUnit, isOutlined, density)
         .plus(OUTLINE_PADDING.takeIf { isOutlined } ?: 0.dp)
     val basicReadoutHeight = rememberBasicReadoutHeight(density)
-    return remember(component.vehicle.kind, readoutSlotWidth, basicReadoutHeight, isOutlined) {
-        VehicleSizing(component.vehicle.kind, readoutSlotWidth, basicReadoutHeight, isOutlined)
+    return remember(component.vehicle.kind, readoutSlotWidth, basicReadoutHeight, isOutlined, isWithoutImage) {
+        VehicleSizing(component.vehicle.kind, readoutSlotWidth, basicReadoutHeight, isOutlined, isWithoutImage)
     }
 }
 
@@ -601,17 +682,42 @@ internal val Location.readoutSide: SensorLocation.Side
         is Location.Side -> side
     }
 
-/** Height of a [TyreStat] showing only its pressure, temperature and time since update, measured with [density] */
+/**
+ * Height of a [TyreStat] showing its pressure and [detailLines] under it, measured with [density]:
+ * by default only its temperature and time since update
+ */
 @Composable
-private fun rememberBasicReadoutHeight(density: Density): Dp {
+private fun rememberBasicReadoutHeight(
+    density: Density,
+    detailLines: Int = 2,
+    /** The font sizes of the small lines under them, see [DEBUG_ID_LINE] */
+    smallLines: List<TextUnit> = emptyList(),
+): Dp {
     val measurer = rememberTextMeasurer()
     val pressureStyle = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold)
-    return remember(measurer, pressureStyle, density) {
+    return remember(measurer, pressureStyle, density, detailLines, smallLines) {
         measurer.measure("0", pressureStyle, density = density).size.height
-            .plus(measurer.measure("0", pressureStyle.copy(fontSize = 16.sp), density = density).size.height * 2)
+            .plus(measurer.measure("0", pressureStyle.copy(fontSize = 16.sp), density = density).size.height * detailLines)
+            .plus(
+                smallLines.sumOf { fontSize ->
+                    measurer.measure("0", pressureStyle.copy(fontSize = fontSize, lineHeight = 1.5.em), density = density).size.height
+                }
+            )
             .let { with(density) { it.toDp() } }
     }
 }
+
+/**
+ * The most lines under a [TyreStat]'s pressure outside the debug options: its temperature, time
+ * since update, leak and battery
+ */
+private const val MOST_DETAIL_LINES = 4
+
+/** The font size of a [TyreStat]'s sensor ID line, a debug option, its line 1.5 times as tall */
+private val DEBUG_ID_LINE = 9.sp
+
+/** The font size of a [TyreStat]'s status byte line, a debug option, counted once */
+private val DEBUG_FLAGS_LINE = 11.sp
 
 /**
  * Width of the widest line a [TyreReadout] can show, with the current font and [density]'s font scale. Only a
@@ -724,39 +830,99 @@ private class VehicleLayout(
     val taps: TyreTaps,
     val readoutSlotWidth: Dp,
     val basicReadoutHeight: Dp,
+    /** Its tyres as strips in an empty box, see [STRIP_RATIO] */
+    val isWithoutImage: Boolean,
+    /** The image's height, or the box's */
+    val boxHeight: Dp,
+    /** A readout's with every line it can show, see [MOST_DETAIL_LINES], the debug ones if shown */
+    val tallestReadoutHeight: Dp,
+    /** Without the image, between the tallest readouts of front and rear tyres, see [axles] */
+    val rowGap: Dp,
 ) {
+    /** Without the image, a strip's height and width, see [STRIP_RATIO] */
+    private val stripHeight: Dp = basicReadoutHeight
+    private val stripWidth: Dp = stripHeight * STRIP_RATIO
+
+    /**
+     * Without the image, the box's width: the strips, and between the left and right ones. As wide
+     * with a single track, its strips in the middle, as far from their readouts as from its start.
+     */
+    private val boxWidth: Dp = stripWidth + stripHeight * STRIP_TRACK
+
+    /** A tyre's height as a share of the image's, 0 for a strip: what's centered on it is as tall as a readout's basic lines */
+    val tyreShare: Float = 0f.takeIf { isWithoutImage } ?: kind.tyreHeight
+
+    /**
+     * The spare's tyre drawn across as a span, see [ImageSpan], or its strip laid across, as wide
+     * as the box: it would reach under the rear readouts otherwise
+     */
+    val spareAcrossSpan: Float = 1f.takeIf { isWithoutImage } ?: (SPARE_CAR_TYRE_HEIGHT / SPARE_CAR_IMAGE_RATIO)
+
+    /** The spare's tyre's width over its height, see [spareAcrossSpan] */
+    val spareTyreRatio: Float = (boxWidth / stripWidth).takeIf { isWithoutImage } ?: kind.tyreRatio
+
+    /** [withImage], or without it, the span between the strips' centers, at the box's edges */
+    fun trackSpan(withImage: Float): Float = withImage
+        .takeIf { isWithoutImage.not() }
+        ?: (1 - stripWidth / boxWidth)
+
+    /**
+     * Where the front and rear tyres are on the image, [withImage], or without it, around the
+     * box's middle, the tallest readouts [rowGap] apart: the ends of a drawing leave a gap between them that's no use without it. Each
+     * strip is then in the middle of its readout's tallest.
+     */
+    fun axles(withImage: Pair<Float, Float>): Pair<Float, Float> = withImage
+        .takeIf { isWithoutImage.not() }
+        ?: ((tallestReadoutHeight + rowGap) / boxHeight / 2)
+            .coerceAtMost(MIDDLE)
+            .let { half -> (MIDDLE - half) to (MIDDLE + half) }
+
+    /** What readouts sit against: the image's [body], or without it, the [box]'s edges, the strips' */
+    fun against(body: ConstrainedLayoutReference, box: ConstrainedLayoutReference): ConstrainedLayoutReference =
+        body.takeIf { isWithoutImage.not() } ?: box
+
+    /** The image, or without it an empty box, which places everything else */
     @Composable
     fun ConstraintLayoutScope.VehicleImage(
         ref: ConstrainedLayoutReference,
         @DrawableRes id: Int,
         contentDescription: String,
     ) {
-        Image(
-            bitmap = ImageBitmap.imageResource(id = id),
-            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onBackground),
-            contentDescription = contentDescription,
-            modifier = Modifier
-                .aspectRatio(kind.imageRatio)
-                .constrainAs(ref) {
-                    centerTo(parent)
-                    height = Dimension.percent(imageHeight)
-                }
-                .reportsImage()
-        )
+        Modifier
+            .run { if (isWithoutImage) this else aspectRatio(kind.imageRatio) }
+            .constrainAs(ref) {
+                centerTo(parent)
+                height = Dimension.percent(imageHeight)
+                if (isWithoutImage) width = Dimension.value(boxWidth)
+            }
+            .let { placed ->
+                // Only its middle, across its width: the box reaches the screen's top and bottom,
+                // what's placed clear of the vehicle goes by its readouts, see ClearOfReadouts. Not
+                // empty, which would be reported at the window's corner.
+                if (isWithoutImage) Box(placed) { Box(Modifier.align(Alignment.Center).fillMaxWidth().height(1.dp).reportsImage()) }
+                else Image(
+                    bitmap = ImageBitmap.imageResource(id = id),
+                    colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onBackground),
+                    contentDescription = contentDescription,
+                    modifier = placed.reportsImage(),
+                )
+            }
     }
 
     /**
      * Invisible box centered like the image and spanning [span] of its width, its edges anchor what
      * sits at `(1 - span) / 2` and `(1 + span) / 2` of the image width: wheel centers or the outline.
+     * Without the image, of the box's width.
      */
     @Composable
     fun ConstraintLayoutScope.ImageSpan(ref: ConstrainedLayoutReference, span: Float) {
         Box(
             Modifier
-                .aspectRatio(span * kind.imageRatio)
+                .run { if (isWithoutImage) this else aspectRatio(span * kind.imageRatio) }
                 .constrainAs(ref) {
                     centerTo(parent)
                     height = Dimension.percent(imageHeight)
+                    if (isWithoutImage) width = Dimension.value(boxWidth * span)
                 }
         )
     }
@@ -765,9 +931,15 @@ private class VehicleLayout(
     fun ConstraintLayoutScope.imageGuideline(y: Float): HorizontalAnchor =
         createGuidelineFromTop((1f - imageHeight) / 2f + imageHeight * y)
 
-    fun ConstrainScope.tyreSize() {
-        height = Dimension.percent(imageHeight * kind.tyreHeight)
-        width = Dimension.ratio("${kind.tyreRatio}:1")
+    /** A tyre's size, or a strip's, [across] the vehicle for the spare */
+    fun ConstrainScope.tyreSize(across: Boolean = false) {
+        if (isWithoutImage) {
+            height = Dimension.value(stripWidth.takeIf { across } ?: stripHeight)
+            width = Dimension.value(boxWidth.takeIf { across } ?: stripWidth)
+        } else {
+            height = Dimension.percent(imageHeight * kind.tyreHeight)
+            width = Dimension.ratio("${kind.tyreRatio}:1")
+        }
     }
 
     /** The [location]'s tyre, readout and tap area, placed by these modifiers, tapped as [taps] has it */
@@ -778,12 +950,14 @@ private class VehicleLayout(
         readout: Modifier,
         tapArea: Modifier,
         tapAreaTitle: String? = null,
+        /** The tyre's width over its height, a strip's laid across for the spare */
+        tyreRatio: Float = STRIP_RATIO.takeIf { isWithoutImage } ?: kind.tyreRatio,
     ) {
         Tyre(
             location = location,
             snackbarHostState = snackbarHostState,
             blinks = taps.isManaging.not(),
-            aspectRatio = kind.tyreRatio,
+            aspectRatio = tyreRatio,
             modifier = tyre.reportBounds(location, taps)
         )
         TyreReadout(
@@ -836,35 +1010,47 @@ private class VehicleLayout(
         val axle = imageGuideline(y)
         TyreParts(
             location = location,
-            tyre = Modifier.constrainAs(tyre) {
-                track
-                    ?.let { centerAround(if (location.readoutSide == LEFT) it.start else it.end) }
-                    ?: centerHorizontallyTo(vehicleImage)
-                centerAround(axle)
-                tyreSize()
-            },
+            tyre = Modifier
+                .constrainAs(tyre) {
+                    track
+                        ?.let { centerAround(if (location.readoutSide == LEFT) it.start else it.end) }
+                        ?: centerHorizontallyTo(vehicleImage)
+                    if (isWithoutImage.not()) {
+                        centerAround(axle)
+                        tyreSize()
+                    } else {
+                        // Given the box's height, placed like its outline: pushed back inside the
+                        // box, which reaches the screen's top and bottom, rather than past it
+                        top.linkTo(vehicleImage.top)
+                        bottom.linkTo(vehicleImage.bottom)
+                        height = Dimension.fillToConstraints
+                        width = Dimension.value(stripWidth)
+                    }
+                }
+                .run { if (isWithoutImage) outlineCenteredOn(y, stripHeight, 0f, bottomAt = outlineBottom) else this },
             readout = Modifier
                 .constrainAs(readout) {
                     top.linkTo(vehicleImage.top)
                     bottom.linkTo(vehicleImage.bottom)
                     height = Dimension.fillToConstraints
                     width = Dimension.value(readoutSlotWidth)
+                    val gap = STRIP_READOUT_GAP.takeIf { isWithoutImage } ?: READOUT_GAP
                     (readoutAgainst ?: tyre).let { against ->
                         when (location.readoutSide) {
-                            LEFT -> end.linkTo(against.start, READOUT_GAP)
-                            RIGHT -> start.linkTo(against.end, READOUT_GAP)
+                            LEFT -> end.linkTo(against.start, gap)
+                            RIGHT -> start.linkTo(against.end, gap)
                         }
                     }
                 }
                 .verticallyCenteredOn(
                     y,
                     (basicReadoutHeight to outlineBottom).takeIf { location.isOutlined(taps.isManaging) },
-                    kind.tyreHeight,
+                    tyreShare,
                     keepAbove,
                 ),
             tapArea = Modifier
                 .constrainAs(tapArea) { around(tyre, readout, location) }
-                .outlineCenteredOn(y, basicReadoutHeight, kind.tyreHeight, bottomAt = outlineBottom),
+                .outlineCenteredOn(y, basicReadoutHeight, tyreShare, bottomAt = outlineBottom),
         )
     }
 
@@ -889,16 +1075,15 @@ private fun VehicleLayout.Car(modifier: Modifier = Modifier) {
     ConstraintLayout(modifier = modifier) {
         val (vehicleImage, track, frontBody, rearBody) = createRefs()
         VehicleImage(vehicleImage, R.drawable.schema_car_top_view, stringResource(CommonR.string.image_of_your_car))
-        ImageSpan(track, CAR_TRACK)
+        ImageSpan(track, trackSpan(CAR_TRACK))
         // The body reaches past the tyres, the readouts sit against it
         ImageSpan(frontBody, CAR_FRONT_BODY)
         ImageSpan(rearBody, CAR_REAR_BODY)
-        val frontY = .217f
-        val rearY = .783f
-        TyreAt(vehicleImage, Location.Wheel(FRONT_LEFT), frontY, track, frontBody)
-        TyreAt(vehicleImage, Location.Wheel(FRONT_RIGHT), frontY, track, frontBody)
-        TyreAt(vehicleImage, Location.Wheel(REAR_LEFT), rearY, track, rearBody)
-        TyreAt(vehicleImage, Location.Wheel(REAR_RIGHT), rearY, track, rearBody)
+        val (frontY, rearY) = axles(CAR_AXLES)
+        TyreAt(vehicleImage, Location.Wheel(FRONT_LEFT), frontY, track, against(frontBody, vehicleImage))
+        TyreAt(vehicleImage, Location.Wheel(FRONT_RIGHT), frontY, track, against(frontBody, vehicleImage))
+        TyreAt(vehicleImage, Location.Wheel(REAR_LEFT), rearY, track, against(rearBody, vehicleImage))
+        TyreAt(vehicleImage, Location.Wheel(REAR_RIGHT), rearY, track, against(rearBody, vehicleImage))
         CenterAt(vehicleImage, (frontY + rearY) / 2)
     }
 }
@@ -918,12 +1103,13 @@ private fun VehicleLayout.CarWithSpare(
     ConstraintLayout(modifier = modifier) {
         val (vehicleImage, track, rearRightStats) = createRefs()
         VehicleImage(vehicleImage, R.drawable.schema_car_with_spare_top_view, stringResource(CommonR.string.image_of_your_car))
-        ImageSpan(track, CAR_WITH_SPARE_TRACK)
-        val frontY = spareCarY(.241f)
-        val rearY = spareCarY(.761f)
+        ImageSpan(track, trackSpan(CAR_WITH_SPARE_TRACK))
+        // Beside, only with the image, see Vehicle's dropsImage
+        val (frontY, rearY) = SPARE_CAR_AXLES
         // The rear outlines grow up from their tyres' bottom rather than both ways, they'd reach
-        // the spare's otherwise
-        val rearBottom = rearY + SPARE_CAR_TYRE_HEIGHT / 2
+        // the spare's otherwise. Strips are as tall as the outlines.
+        val rearBottom = (rearY + SPARE_CAR_TYRE_HEIGHT / 2).takeIf { isWithoutImage.not() }
+        val spareTyreShare = 0f.takeIf { isWithoutImage } ?: SPARE_CAR_TYRE_HEIGHT
         // Beside, the spare's line runs under the rear readouts, which keep above it, both alike
         val spareLine = (SPARE_Y to SPARE_LINE_CLEARANCE).takeIf { spareBeside }
         TyreAt(vehicleImage, Location.Wheel(FRONT_LEFT), frontY, track)
@@ -944,7 +1130,7 @@ private fun VehicleLayout.CarWithSpare(
         // Beside, a line leads from the spare to under its readout's frame, then up to it
         if (spareBeside) createRefs().let { (tyreSpan, line, lineClearance) ->
             // As wide as the spare's tyre drawn across
-            ImageSpan(tyreSpan, SPARE_CAR_TYRE_HEIGHT / SPARE_CAR_IMAGE_RATIO)
+            ImageSpan(tyreSpan, spareAcrossSpan)
             val color = MaterialTheme.colorScheme.onBackground
             Canvas(
                 Modifier.constrainAs(line) {
@@ -958,7 +1144,7 @@ private fun VehicleLayout.CarWithSpare(
             ) {
                 // As tall as the image, it places the frame as outlineCenteredOn does
                 val imageHeightPx = size.height.roundToInt()
-                val frameBottom = (imageHeightPx * SPARE_CAR_TYRE_HEIGHT)
+                val frameBottom = (imageHeightPx * spareTyreShare)
                     .roundToInt()
                     .coerceAtLeast(spareOutlineHeight.roundToPx())
                     .coerceAtMost(imageHeightPx)
@@ -993,13 +1179,20 @@ private fun VehicleLayout.CarWithSpare(
         // Drawn across, the spare's tyre is as tall as a tyre is wide
         val spareTop = imageGuideline(SPARE_Y - SPARE_HALF_HEIGHT)
         val spareBottom = imageGuideline(SPARE_BOTTOM)
+        // A strip's under the rear ones, rather than where the spare's drawn
+        val rearAxle = imageGuideline(rearY)
         TyreParts(
             location = Location.Spare,
-            tyre = Modifier.constrainAs(spare) {
-                centerHorizontallyTo(vehicleImage)
-                centerAround(spareAxle)
-                tyreSize()
-            }.rotate(90f),
+            // A strip's laid across rather than turned, its outline and readout go by its bounds
+            tyre = Modifier
+                .constrainAs(spare) {
+                    centerHorizontallyTo(vehicleImage)
+                    if (isWithoutImage) top.linkTo(rearAxle, basicReadoutHeight / 2 + READOUT_GAP)
+                    else centerAround(spareAxle)
+                    tyreSize(across = true)
+                }
+                .run { if (isWithoutImage) this else rotate(90f) },
+            tyreRatio = spareTyreRatio,
             // Under the spare, past the bottom of the image, see spareRoom, or beside the rear right
             // one, as high
             readout = if (spareBeside) Modifier
@@ -1010,11 +1203,12 @@ private fun VehicleLayout.CarWithSpare(
                     width = Dimension.value(readoutSlotWidth)
                     start.linkTo(rearRightStats.end, SPARE_BESIDE_GAP)
                 }
-                .verticallyCenteredOn(rearY, spareOutlineHeight to rearBottom, SPARE_CAR_TYRE_HEIGHT)
+                .verticallyCenteredOn(rearY, spareOutlineHeight to rearBottom, spareTyreShare)
                 // Inside the centering, the readout's own height
                 .onSizeChanged { spareReadoutHeight = it.height }
             else Modifier.constrainAs(spareStats) {
-                top.linkTo(spareBottom, SPARE_READOUT_GAP)
+                if (isWithoutImage) top.linkTo(spare.bottom, SPARE_READOUT_GAP)
+                else top.linkTo(spareBottom, SPARE_READOUT_GAP)
                 centerHorizontallyTo(vehicleImage)
                 width = Dimension.value(readoutSlotWidth)
             },
@@ -1030,9 +1224,9 @@ private fun VehicleLayout.CarWithSpare(
                     width = Dimension.fillToConstraints
                     height = Dimension.fillToConstraints
                 }
-                .outlineCenteredOn(rearY, spareOutlineHeight, SPARE_CAR_TYRE_HEIGHT, bottomAt = rearBottom)
+                .outlineCenteredOn(rearY, spareOutlineHeight, spareTyreShare, bottomAt = rearBottom)
             else Modifier.constrainAs(spareTap) {
-                top.linkTo(spareTop)
+                if (isWithoutImage) top.linkTo(spare.top) else top.linkTo(spareTop)
                 bottom.linkTo(spareStats.bottom)
                 start.linkTo(spareStats.start)
                 end.linkTo(spareStats.end)
@@ -1062,8 +1256,9 @@ private fun VehicleLayout.SingleAxleTrailer(modifier: Modifier = Modifier) {
     ConstraintLayout(modifier = modifier) {
         val (vehicleImage, track) = createRefs()
         VehicleImage(vehicleImage, R.drawable.schema_single_axle_trailer_top_view, stringResource(CommonR.string.image_of_your_trailer))
-        ImageSpan(track, TRAILER_TRACK)
-        val axleY = .686f
+        ImageSpan(track, trackSpan(TRAILER_TRACK))
+        // Without the image, in the middle, rather than where the drawing has it
+        val axleY = MIDDLE.takeIf { isWithoutImage } ?: .686f
         TyreAt(vehicleImage, Location.Side(LEFT), axleY, track)
         TyreAt(vehicleImage, Location.Side(RIGHT), axleY, track)
         // Last, over everything else
@@ -1085,8 +1280,7 @@ private fun VehicleLayout.Motorcycle(modifier: Modifier = Modifier) {
     ConstraintLayout(modifier = modifier) {
         val vehicleImage = createRef()
         VehicleImage(vehicleImage, R.drawable.schema_motorcycle_top_view, stringResource(CommonR.string.image_of_your_motorcycle))
-        val frontY = .0865f
-        val rearY = .805f
+        val (frontY, rearY) = axles(MOTORCYCLE_AXLES)
         TyreAt(vehicleImage, Location.Axle(FRONT), frontY, readoutAgainst = vehicleImage)
         TyreAt(vehicleImage, Location.Axle(REAR), rearY, readoutAgainst = vehicleImage)
         CenterAt(vehicleImage, (frontY + rearY) / 2)
@@ -1098,15 +1292,14 @@ private fun VehicleLayout.TadpoleThreadWheeler(modifier: Modifier = Modifier) {
     ConstraintLayout(modifier = modifier) {
         val (vehicleImage, frontTrack, frontBody) = createRefs()
         VehicleImage(vehicleImage, R.drawable.schema_tadpole_three_wheeler_top_view, stringResource(CommonR.string.image_of_your_three_wheeler))
-        ImageSpan(frontTrack, TADPOLE_FRONT_TRACK)
+        ImageSpan(frontTrack, trackSpan(TADPOLE_FRONT_TRACK))
         // The front readouts sit against the mirrors, which they'd reach otherwise as they grow
         ImageSpan(frontBody, TADPOLE_FRONT_BODY)
-        val frontY = .1005f
-        val rearY = .845f
-        TyreAt(vehicleImage, Location.Wheel(FRONT_LEFT), frontY, frontTrack, frontBody)
-        TyreAt(vehicleImage, Location.Wheel(FRONT_RIGHT), frontY, frontTrack, frontBody)
+        val (frontY, rearY) = axles(TADPOLE_AXLES)
+        TyreAt(vehicleImage, Location.Wheel(FRONT_LEFT), frontY, frontTrack, against(frontBody, vehicleImage))
+        TyreAt(vehicleImage, Location.Wheel(FRONT_RIGHT), frontY, frontTrack, against(frontBody, vehicleImage))
         // Lined up with the front right one
-        TyreAt(vehicleImage, Location.Axle(REAR), rearY, readoutAgainst = frontBody)
+        TyreAt(vehicleImage, Location.Axle(REAR), rearY, readoutAgainst = against(frontBody, vehicleImage))
         CenterAt(vehicleImage, (frontY + rearY) / 2)
     }
 }
@@ -1116,15 +1309,14 @@ private fun VehicleLayout.DeltaThreeWheeler(modifier: Modifier = Modifier) {
     ConstraintLayout(modifier = modifier) {
         val (vehicleImage, rearTrack, rearBody) = createRefs()
         VehicleImage(vehicleImage, R.drawable.schema_delta_three_wheeler_top_view, stringResource(CommonR.string.image_of_your_three_wheeler))
-        ImageSpan(rearTrack, .713f)
+        ImageSpan(rearTrack, trackSpan(.713f))
         // The image has a margin past the body, the rear readouts sit against the body
         ImageSpan(rearBody, DELTA_REAR_BODY)
-        val frontY = .0865f
-        val rearY = .835f
+        val (frontY, rearY) = axles(DELTA_AXLES)
         // Lined up with the rear right one
-        TyreAt(vehicleImage, Location.Axle(FRONT), frontY, readoutAgainst = rearBody)
-        TyreAt(vehicleImage, Location.Wheel(REAR_LEFT), rearY, rearTrack, rearBody)
-        TyreAt(vehicleImage, Location.Wheel(REAR_RIGHT), rearY, rearTrack, rearBody)
+        TyreAt(vehicleImage, Location.Axle(FRONT), frontY, readoutAgainst = against(rearBody, vehicleImage))
+        TyreAt(vehicleImage, Location.Wheel(REAR_LEFT), rearY, rearTrack, against(rearBody, vehicleImage))
+        TyreAt(vehicleImage, Location.Wheel(REAR_RIGHT), rearY, rearTrack, against(rearBody, vehicleImage))
         CenterAt(vehicleImage, (frontY + rearY) / 2)
     }
 }

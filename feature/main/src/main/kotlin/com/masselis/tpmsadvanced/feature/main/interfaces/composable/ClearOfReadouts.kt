@@ -20,12 +20,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.masselis.tpmsadvanced.data.vehicle.model.Vehicle.Kind.Location
 import kotlin.math.roundToInt
 
 /** Between what [ClearOfReadouts] places and what it keeps clear of, and the screen's edges */
-private val CLEARANCE = 8.dp
+internal val CLEARANCE: Dp = 8.dp
 
 /** The text sizes [ClearOfReadouts] tries in a room, largest first, as shares of the usual one */
 @Suppress("MagicNumber")
@@ -147,11 +148,22 @@ internal fun ClearOfReadouts(
         val obstacles = readouts.values + frames + bounds.bar
         val heightAt = { measurable: Measurable, w: Float -> measurable.minIntrinsicHeight(w.roundToInt()).toFloat() }
         val isClear = { rect: Rect -> obstacles.none { it.overlaps(rect) } }
-        // Centered between the axles, as wide as the readings
-        val between = heightAt(full, vehicle.width).let { h ->
-            Rect(vehicle.left, middle.y - h / 2, vehicle.right, middle.y + h / 2)
-        }
         val isBarOver = bounds.bar.any { it.width >= width - 1 }
+        // As wide as the readings, and while the bar's over them, as much past them on either side
+        // to be centered on the window: the vehicle's only centered with its readouts' slots
+        val across = vehicle
+            .takeIf { isBarOver.not() }
+            ?: maxOf(width / 2f - vehicle.left, vehicle.right - width / 2f)
+                .let { half ->
+                    vehicle.copy(
+                        left = (width / 2f - half).coerceAtLeast(0f),
+                        right = (width / 2f + half).coerceAtMost(width.toFloat()),
+                    )
+                }
+        // Centered between the axles
+        val between = heightAt(full, across.width).let { h ->
+            Rect(across.left, middle.y - h / 2, across.right, middle.y + h / 2)
+        }
         // Past the readings' end, under the bar's end corner
         val beside = Rect(
             left = vehicle.right + clearance,
@@ -166,19 +178,19 @@ internal fun ClearOfReadouts(
         // it. Beside a spare's readout, it's centered in what that leaves.
         val aimY = (windowHeight / 2f - origin.y).takeIf { isBarOver.not() && besideObstacles.isEmpty() }
         val inRoom = if (isBarOver) {
-            // Under the vehicle, then between the bar and the vehicle, as wide as the readings
+            // Under the vehicle, then between the bar and the vehicle, across it
             listOfNotNull(
                 Rect(
-                    left = vehicle.left,
+                    left = across.left,
                     top = (readouts.values + frames).fold(image, Rect::union).bottom + clearance,
-                    right = vehicle.right,
+                    right = across.right,
                     bottom = height - clearance,
                 ).takeIf { isSingleAxle || heightAt(full, it.width) <= it.height },
                 Rect(
-                    left = vehicle.left,
+                    left = across.left,
                     // The bar's height leaves room around what's in it already
                     top = bounds.bar.maxOfOrNull { it.bottom } ?: 0f,
-                    right = vehicle.right,
+                    right = across.right,
                     bottom = readouts.values.fold(image, Rect::union).top - clearance,
                 ),
             )
